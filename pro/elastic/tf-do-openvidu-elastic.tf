@@ -1480,7 +1480,7 @@ CONFIG_S3_EOF
   lsb-release \
   openssl
 
-  AWS_CLI_VERSION=2.43.1
+  AWS_CLI_VERSION=2.43.3
 
   install_aws_cli() {
     curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-$(uname -m)-$${AWS_CLI_VERSION}.zip" -o /tmp/awscliv2.zip
@@ -2001,7 +2001,7 @@ apt-get update && apt-get install -y \
   lsb-release \
   openssl
 
-AWS_CLI_VERSION=2.43.1
+AWS_CLI_VERSION=2.43.3
 DOCTL_VERSION=1.186.0
 
 install_aws_cli() {
