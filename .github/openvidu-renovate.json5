@@ -1,0 +1,65 @@
+// Dependencies of OpenVidu/openvidu-digitalocean: which ones are updated, and how.
+//
+// The central dependency automation of OpenVidu runs Renovate with this file, on the main
+// branch. The Renovate and Dependabot apps of GitHub do not read it. Every dependency has one of
+// these types, in `dependencyDashboardCategory`:
+//
+//   1 production    ends inside an artifact that OpenVidu ships: here, the Terraform templates
+//                   themselves, which users deploy as they are, and what their droplets install.
+//                   New versions are merged on their own when the tests pass
+//   2 manual        new versions are only reported: a person starts the update. None here
+//   3 development   everything else. None here
+//
+// Major versions are only reported, whatever the type. A dependency that matches no rule has
+// no type, and the automation reports it.
+//
+// Not updated here: the version of OpenVidu that the droplets install (OPENVIDU_VERSION), which
+// the release sets.
+//
+// The last rule that matches a dependency wins.
+{
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+
+  customManagers: [
+    {
+      customType: "regex",
+      description: "The AWS CLI that the droplets install, for DigitalOcean Spaces",
+      managerFilePatterns: ["/\\.tf$/"],
+      matchStrings: ["AWS_CLI_VERSION=(?<currentValue>\\d+\\.\\d+\\.\\d+)"],
+      depNameTemplate: "aws/aws-cli",
+      datasourceTemplate: "github-tags",
+    },
+    {
+      customType: "regex",
+      description: "doctl, which the droplets of the Elastic and HA templates install",
+      managerFilePatterns: ["/\\.tf$/"],
+      matchStrings: ["DOCTL_VERSION=(?<currentValue>\\d+\\.\\d+\\.\\d+)"],
+      depNameTemplate: "digitalocean/doctl",
+      datasourceTemplate: "github-releases",
+      extractVersionTemplate: "^v(?<version>.+)$",
+    },
+  ],
+
+  packageRules: [
+    // --- Type 1 ---------------------------------------------------------------------------
+    {
+      description: "What the droplets install: the AWS CLI and doctl",
+      matchManagers: ["custom.regex"],
+      matchDepNames: ["aws/aws-cli", "digitalocean/doctl"],
+      dependencyDashboardCategory: "1 production",
+    },
+
+    // --- Not updated here -----------------------------------------------------------------
+    {
+      description: "Minimum versions: the Terraform and provider constraints of versions.tf",
+      matchManagers: ["terraform"],
+      matchDepTypes: ["required_version", "required_provider", "provider"],
+      enabled: false,
+    },
+  ],
+
+  // Moved by hand:
+  // - The Ubuntu of the droplets (`ubuntu-24-04-x64`, in the droplet resources and in the
+  //   scripts that create media nodes): a new Ubuntu LTS comes every two years, and the
+  //   installation is checked on it before the templates move.
+}
