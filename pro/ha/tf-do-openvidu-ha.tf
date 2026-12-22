@@ -538,7 +538,8 @@ resource "null_resource" "deploy_autoscaler_function" {
         HTTP_CODE=$(printf '%s' "$HTTP_BODY" | tail -1 | sed 's/__HTTP_CODE__//')
         BODY=$(printf '%s' "$HTTP_BODY" | head -n -1)
         if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
-          echo "ERROR: curl $* returned HTTP $HTTP_CODE: $BODY" >&2
+          for URL in "$@"; do :; done # the last argument; the others carry credentials
+          echo "ERROR: $URL returned HTTP $HTTP_CODE: $BODY" >&2
           exit 1
         fi
         printf '%s' "$BODY"
@@ -546,7 +547,6 @@ resource "null_resource" "deploy_autoscaler_function" {
 
       # === 1. Find or create Functions namespace ===
       NS_LIST=$(do_curl -H "$AUTH" "$DO_API/functions/namespaces")
-      echo "Namespaces response: $NS_LIST"
       NS_ID=$(printf '%s' "$NS_LIST" | jq -r --arg l "$LABEL" \
         '[(.namespaces // [])[] | select(.label == $l)] | .[0].namespace // empty')
 
@@ -555,26 +555,30 @@ resource "null_resource" "deploy_autoscaler_function" {
         NS_RESP=$(do_curl -X POST -H "$AUTH" -H "$CT" \
           -d "{\"region\":\"${var.region}\",\"label\":\"$LABEL\"}" \
           "$DO_API/functions/namespaces")
-        echo "Create namespace response: $NS_RESP"
         NS_ID=$(printf '%s' "$NS_RESP"    | jq -r '.namespace.namespace // empty')
-        NS_UUID=$(printf '%s' "$NS_RESP"  | jq -r '.namespace.uuid // empty')
         API_HOST=$(printf '%s' "$NS_RESP" | jq -r '.namespace.api_host // empty')
-        API_KEY=$(printf '%s' "$NS_RESP"  | jq -r '.namespace.key // empty')
       else
         echo "Namespace exists: $NS_ID"
         NS_DETAIL=$(do_curl -H "$AUTH" "$DO_API/functions/namespaces/$NS_ID")
-        NS_UUID=$(printf '%s' "$NS_DETAIL"  | jq -r '.namespace.uuid // empty')
         API_HOST=$(printf '%s' "$NS_DETAIL" | jq -r '.namespace.api_host // empty')
-        API_KEY=$(printf '%s' "$NS_DETAIL"  | jq -r '.namespace.key // empty')
       fi
 
       [ -n "$NS_ID" ]   || { echo "ERROR: could not get namespace ID";  exit 1; }
-      [ -n "$NS_UUID" ]  || { echo "ERROR: could not get namespace UUID"; exit 1; }
       [ -n "$API_HOST" ] || { echo "ERROR: could not get API host";      exit 1; }
-      [ -n "$API_KEY" ]  || { echo "ERROR: could not get API key";       exit 1; }
 
-      # OpenWhisk Basic Auth = base64("uuid:key")
-      OW_AUTH=$(printf '%s:%s' "$NS_UUID" "$API_KEY" | base64 -w0)
+      # The namespace's own key no longer authenticates (DigitalOcean retired it on
+      # 2026-12-18): an access key is created for this deploy and deleted when it ends.
+      # Creating it needs a token with full access, or with the function:admin scope.
+      KEY_RESP=$(do_curl -X POST -H "$AUTH" -H "$CT" \
+        -d "{\"name\":\"deploy-$(date +%s)\",\"expires_in\":\"1h\"}" \
+        "$DO_API/functions/namespaces/$NS_ID/keys")
+      KEY_ID=$(printf '%s' "$KEY_RESP"     | jq -r '.access_key.id // empty')
+      KEY_SECRET=$(printf '%s' "$KEY_RESP" | jq -r '.access_key.secret // empty')
+      [ -n "$KEY_ID" ] && [ -n "$KEY_SECRET" ] || { echo "ERROR: could not create an access key of the namespace"; exit 1; }
+      trap 'curl -s -o /dev/null -X DELETE -H "$AUTH" "$DO_API/functions/namespaces/$NS_ID/keys/$KEY_ID" || true' EXIT
+
+      # Basic Auth = base64("access key id:secret")
+      OW_AUTH=$(printf '%s:%s' "$KEY_ID" "$KEY_SECRET" | base64 -w0)
 
       # === 2. Create / update OpenWhisk package ===
       do_curl -X PUT \
@@ -634,7 +638,6 @@ resource "null_resource" "deploy_autoscaler_function" {
       echo "Looking for namespace with label: $LABEL"
 
       NS_LIST=$(curl -sf -H "Authorization: Bearer $TOKEN" "$DO_API/functions/namespaces" || echo '{"namespaces":[]}')
-      echo "Namespaces: $NS_LIST"
       NS_ID=$(printf '%s' "$NS_LIST" | jq -r --arg l "$LABEL" \
         '[(.namespaces // [])[] | select(.label == $l)] | .[0].namespace // empty')
 
@@ -644,30 +647,12 @@ resource "null_resource" "deploy_autoscaler_function" {
       fi
 
       echo "Found namespace: $NS_ID"
-      NS_DETAIL=$(curl -sf -H "Authorization: Bearer $TOKEN" "$DO_API/functions/namespaces/$NS_ID" || echo '{}')
-      NS_UUID=$(printf '%s' "$NS_DETAIL"  | jq -r '.namespace.uuid // empty')
-      API_HOST=$(printf '%s' "$NS_DETAIL" | jq -r '.namespace.api_host // empty')
-      API_KEY=$(printf '%s' "$NS_DETAIL"  | jq -r '.namespace.key // empty')
-
       # Delete cron trigger
       echo "Deleting trigger $TRIGGER ..."
       curl -s -X DELETE -H "Authorization: Bearer $TOKEN" \
         "$DO_API/functions/namespaces/$NS_ID/triggers/$TRIGGER" || true
 
-      # Delete action + package via OpenWhisk API
-      if [ -n "$API_HOST" ] && [ -n "$NS_UUID" ] && [ -n "$API_KEY" ]; then
-        OW_AUTH=$(printf '%s:%s' "$NS_UUID" "$API_KEY" | base64 -w0)
-        echo "Deleting action autoscaler/check ..."
-        curl -s -X DELETE -H "Authorization: Basic $OW_AUTH" \
-          "$API_HOST/api/v1/namespaces/_/actions/autoscaler/check" || true
-        echo "Deleting package autoscaler ..."
-        curl -s -X DELETE -H "Authorization: Basic $OW_AUTH" \
-          "$API_HOST/api/v1/namespaces/_/packages/autoscaler" || true
-      else
-        echo "WARN: missing OpenWhisk credentials, skipping action/package deletion"
-      fi
-
-      # Delete the namespace itself
+      # Delete the namespace, and with it its package, function and access keys
       echo "Deleting namespace $NS_ID ..."
       DEL_RESP=$(curl -s -w "\n__HTTP_CODE__%%{http_code}" -X DELETE \
         -H "Authorization: Bearer $TOKEN" \
